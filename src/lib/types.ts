@@ -74,7 +74,8 @@ export interface GastosData {
   presupuestos: Presupuesto[];   // del año, libro y rubro
   deudas: Deuda[];
   akelaRubroIds: string[];              // subrubros con línea en el plan Akela del año (el formulario los destaca al elegir libro Akela)
-  linksPorMov: Record<string, { url: string; label: string }[]>;   // facturas ligadas con liga a Drive (CFDI y extranjeras)
+  linksPorMov: Record<string, { url: string; label: string }[]>;
+  tarjetasCiclo: TarjetaCiclo[];        // estado de cuenta vigente vs siguiente, por tarjeta   // facturas ligadas con liga a Drive (CFDI y extranjeras)
   docsPorMov: Record<string, number>;   // comprobantes (facturas extranjeras, PDF) ligados por gasto
   ingresosMes: { mes: string; monto_mxn: number; proyectado: boolean; tipo: string }[];   // entradas del año (reales y proyectadas)
 }
@@ -297,3 +298,13 @@ export interface AnaliticasData {
 }
 export interface MetaAhorro { id: string; nombre: string; monto: number; periodo: "mes" | "anio"; cuenta_id: string | null; activa: boolean; orden: number }
 export interface Chequeo { nivel: "ok" | "aviso" | "error"; titulo: string; detalle: string; href?: string }
+
+export interface TarjetaCiclo {
+  id: string; nombre: string; dia_corte: number | null; dias_para_pagar: number;
+  ultimo_corte: string | null; siguiente_corte: string | null; fecha_pago: string | null; siguiente_pago: string | null;
+  cargos_al_corte: number;   // deuda al último corte (cierre de saldo + cargos hasta el corte)
+  pagos: number;             // pagos registrados desde el cierre de saldo
+  por_pagar: number;         // del estado de cuenta vigente (negativo = pagado de más)
+  ciclo_actual: number; ciclo_actual_n: number;   // cargos después del corte → siguiente estado de cuenta
+  deuda_total: number;
+}

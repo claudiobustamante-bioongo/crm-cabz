@@ -190,11 +190,14 @@ export function Gastos({ initial }: { initial: GastosData }) {
         </>}
       </div>);
   };
-  /* pago de tarjeta = transferencia cheques → tarjeta (los gastos ya están cargados a la tarjeta; aquí no se duplica nada) */
+  /* Tarjetas: estado de cuenta vigente (cargos hasta el corte) vs siguiente (cargos después del corte).
+     Pago = transferencia cheques → tarjeta; los gastos ya se cargaron, el pago no se cuenta otra vez. */
   const PagoTarjeta = () => {
-    const tarjetas = initial.cuentas.filter((c) => c.tipo === "tarjeta_credito"), origenes = initial.cuentas.filter((c) => c.tipo === "cheques");
+    const tarjetas = initial.cuentas.filter((c) => c.tipo === "tarjeta_credito"), origenes = initial.cuentas.filter((c) => c.tipo === "cheques" && !/aportaciones/i.test(c.nombre));
+    const ciclos = initial.tarjetasCiclo ?? [];
     const [f, setF] = useState({ fecha: hoy(), desde: origenes.find((c) => /cheques/i.test(c.nombre))?.id ?? origenes[0]?.id ?? "", tarjeta: tarjetas[0]?.id ?? "", monto: "", abierto: false });
     if (!tarjetas.length) return null;
+    const fc = (d: string | null) => (d ? new Date(d + "T12:00:00").toLocaleDateString("es-MX", { day: "numeric", month: "short" }) : "—");
     const pagar = async () => {
       const m = Number(f.monto); if (!(m > 0)) return aviso("Monto del pago.");
       setBusy(true);
@@ -203,17 +206,37 @@ export function Gastos({ initial }: { initial: GastosData }) {
       if (error) return aviso("No se registró: " + error.message);
       aviso(`Pago de ${fmt(m)} a ${tarjetas.find((t) => t.id === f.tarjeta)?.nombre}: baja Cheques y sube la tarjeta; no cuenta como gasto.`); setF({ ...f, monto: "", abierto: false }); router.refresh();
     };
+    const fijarCorte = async (id: string, dia: number, dias: number) => {
+      const { error } = await supabase.from("cuentas").update({ dia_corte: dia || null, dias_para_pagar: dias }).eq("id", id);
+      if (error) return aviso("No se guardó: " + error.message + (/dia_corte/.test(error.message) ? " (corre 50_corte_tarjetas.sql)" : ""));
+      router.refresh();
+    };
+    const abrirPago = (c: (typeof ciclos)[number]) => setF({ ...f, abierto: true, tarjeta: c.id, monto: c.por_pagar > 0 ? String(Math.round(c.por_pagar * 100) / 100) : "" });
     return (
-      <div className="card" style={{ padding: f.abierto ? undefined : "8px 14px" }}>
-        <div className="ct" style={{ marginBottom: f.abierto ? undefined : 0 }}><span>Pagar tarjeta</span><button className="link" type="button" onClick={() => setF({ ...f, abierto: !f.abierto })}>{f.abierto ? "cerrar" : "registrar pago"}</button></div>
-        {f.abierto && <div style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
+      <div className="card">
+        <div className="ct"><span>Tarjetas · corte y pago</span><button className="link" type="button" onClick={() => setF({ ...f, abierto: !f.abierto })}>{f.abierto ? "cerrar" : "registrar pago"}</button></div>
+        {ciclos.length > 0 ? <div className="tbl"><table>
+          <thead><tr><th>Tarjeta</th><th>Corte</th><th className="n" title="Cierre de saldo + cargos hasta el último corte">Al corte</th><th className="n">Pagado</th><th className="n">Por pagar</th><th className="n" title="Cargos después del corte: van al siguiente estado de cuenta">Siguiente estado</th><th className="n">Deuda total</th><th /></tr></thead>
+          <tbody>{ciclos.map((c) => <tr key={c.id}>
+            <td><b>{c.nombre}</b></td>
+            <td className="hint" style={{ whiteSpace: "nowrap" }}>día <input type="number" min={1} max={31} defaultValue={c.dia_corte ?? ""} placeholder="—" style={{ width: 48, padding: "2px 4px" }} onBlur={(e) => Number(e.target.value) !== (c.dia_corte ?? 0) && fijarCorte(c.id, Number(e.target.value), c.dias_para_pagar)} />
+              {c.dia_corte ? <> · último {fc(c.ultimo_corte)}</> : null}</td>
+            <td className="n">{c.dia_corte ? fmt(c.cargos_al_corte) : "·"}</td>
+            <td className="n pos">{c.pagos ? fmt(c.pagos) : "·"}</td>
+            <td className={"n" + (c.por_pagar > 1 ? " neg" : "")} style={{ fontWeight: 700 }}>{Math.abs(c.por_pagar) < 1 ? "liquidada ✓" : c.por_pagar < 0 ? <span className="pos" title="Pagaste de más: abona al siguiente estado">a favor {fmt(-c.por_pagar)}</span> : <>{fmt(c.por_pagar)}{c.fecha_pago && <div className="hint" style={{ fontWeight: 400, fontSize: 11 }}>antes del {fc(c.fecha_pago)}</div>}</>}</td>
+            <td className="n">{c.dia_corte ? <>{c.ciclo_actual ? fmt(c.ciclo_actual) : "·"}<div className="hint" style={{ fontSize: 11 }}>{c.ciclo_actual_n} cargo{c.ciclo_actual_n === 1 ? "" : "s"} · corte {fc(c.siguiente_corte)} · paga {fc(c.siguiente_pago)}</div></> : <span className="hint">define el día de corte</span>}</td>
+            <td className="n">{fmt(c.deuda_total)}</td>
+            <td>{c.por_pagar > 1 && <button className="btn ghost sm" type="button" onClick={() => abrirPago(c)}>pagar</button>}</td>
+          </tr>)}</tbody>
+        </table></div> : <p className="hint" style={{ margin: 0 }}>Corre 50_corte_tarjetas.sql para ver el corte de cada tarjeta.</p>}
+        {f.abierto && <div style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap", marginTop: 8 }}>
           <div><label style={{ margin: "0 0 2px" }}>Fecha</label><input type="date" value={f.fecha} onChange={(e) => setF({ ...f, fecha: e.target.value })} /></div>
           <div><label style={{ margin: "0 0 2px" }}>Desde</label><select value={f.desde} onChange={(e) => setF({ ...f, desde: e.target.value })}>{origenes.map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}</select></div>
           <div><label style={{ margin: "0 0 2px" }}>Tarjeta</label><select value={f.tarjeta} onChange={(e) => setF({ ...f, tarjeta: e.target.value })}>{tarjetas.map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}</select></div>
           <div><label style={{ margin: "0 0 2px" }}>Monto</label><input type="number" value={f.monto} onChange={(e) => setF({ ...f, monto: e.target.value })} style={{ width: 130 }} onKeyDown={(e) => e.key === "Enter" && pagar()} /></div>
           <button className="btn sm" type="button" disabled={busy} onClick={pagar}>Pagar</button>
-          <span className="hint" style={{ flexBasis: "100%" }}>Es una transferencia Cheques → tarjeta: los gastos ya se registraron cuando se cargaron a la tarjeta, así que el pago no se cuenta otra vez.</span>
         </div>}
+        <p className="hint" style={{ marginBottom: 0 }}>Cargos con fecha hasta el día de corte entran al estado de cuenta vigente; los posteriores, al siguiente. El pago es una transferencia Cheques → tarjeta y no se cuenta como gasto. Fecha de pago = corte + {ciclos[0]?.dias_para_pagar ?? 20} días (aprox.).</p>
       </div>);
   };
   const clsDe = (grupo: string) => rubros.find((r) => !r.padre_id && r.nombre === grupo)?.clasificacion ?? "G";

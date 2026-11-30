@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { AjusteFiscal, AkelaData, AnaliticasData, CfdiIngreso, Deuda, FlujoData, MovAkela, Presupuesto, AkelaRealPlan, Asignacion, Catalogo, LibroAkela, PlanAkela, Cfdi, CfdiMensual, CfdiMini, ContabMes, ContabilidadData, Cuenta, DeduccionAnual, Evento, FacturaExt, FacturacionData, GastoSinCfdi, GastosData, IbkrMes, Ingreso, IngresosData, InversionesData, Movimiento, NetWorth, Obligacion, Rubro, TipoCambio , MetaAhorro, Chequeo} from "./types";
+import type { AjusteFiscal, AkelaData, AnaliticasData, CfdiIngreso, Deuda, FlujoData, MovAkela, Presupuesto, AkelaRealPlan, Asignacion, Catalogo, LibroAkela, PlanAkela, Cfdi, CfdiMensual, CfdiMini, ContabMes, ContabilidadData, Cuenta, DeduccionAnual, Evento, FacturaExt, FacturacionData, GastoSinCfdi, GastosData, IbkrMes, Ingreso, IngresosData, InversionesData, Movimiento, NetWorth, Obligacion, Rubro, TipoCambio , MetaAhorro, Chequeo, TarjetaCiclo} from "./types";
 
 const TIPOS_GASTO = ["gasto", "ahorro", "abono_deuda"];
 
@@ -36,6 +36,7 @@ export async function loadGastos(supabase: SupabaseClient, anio: number): Promis
   ]);
 
   const movs = must<Movimiento[]>(movimientos, "movimientos");
+  const tarjetasCiclo = await cicloTarjetas(supabase);
   // CFDI ligados desde el gasto (movimientos.cfdi_uuid) que tienen liga a Drive
   const uuids = [...new Set(movs.map((m) => m.cfdi_uuid).filter(Boolean))] as string[];
   const porUuid = new Map<string, { url: string; label: string }>();
@@ -65,6 +66,7 @@ export async function loadGastos(supabase: SupabaseClient, anio: number): Promis
     movimientos: movs,
     asignaciones,
     cfdisSinLigar: must<Record<string, unknown>[]>(sinLigar, "cfdi").map((c) => ({ ...c, total_mxn: Number(c.total_mxn) })) as unknown as CfdiMini[],
+    tarjetasCiclo,
     linksPorMov: [
       ...((linksCfdi.data ?? []) as { movimiento_id: string; link_drive: string; serie: string | null; folio: string | null; emisor_nombre: string | null }[]).map((r) => ({ mov: r.movimiento_id, url: r.link_drive, label: `${r.emisor_nombre ?? "CFDI"} ${[r.serie, r.folio].filter(Boolean).join(" ")}`.trim() })),
       ...((linksExt.data ?? []) as { movimiento_id: string; link_drive: string; nombre: string }[]).map((r) => ({ mov: r.movimiento_id, url: r.link_drive, label: r.nombre })),
@@ -454,4 +456,38 @@ function integridad(x: { hoy: Date; hoyS: string; anio: number; ultCerrado: stri
   if (x.netWorth === null) out.push({ nivel: "error", titulo: "v_net_worth no responde", detalle: "El patrimonio no se calcula; revisa las vistas (04/44)." });
   if (!out.length) out.push({ nivel: "ok", titulo: "Todo cuadra", detalle: "Cierres recientes, CFDI ligados, tipo de cambio al día, IBKR completo." });
   return out.sort((a, b) => ["error", "aviso", "ok"].indexOf(a.nivel) - ["error", "aviso", "ok"].indexOf(b.nivel));
+}
+
+
+/** Ciclo de corte por tarjeta: cargos hasta el último corte (estado de cuenta vigente, por pagar) vs cargos posteriores (siguiente estado).
+ *  Usa el último cierre de saldo de la tarjeta como punto de partida (deuda = −saldo_inicial). */
+async function cicloTarjetas(supabase: SupabaseClient): Promise<TarjetaCiclo[]> {
+  const { data: ts, error } = await supabase.from("cuentas").select("id,nombre,saldo_inicial,fecha_saldo_inicial,dia_corte,dias_para_pagar").eq("tipo", "tarjeta_credito").eq("activa", true).order("nombre");
+  if (error || !ts?.length) return [];   // sin la columna dia_corte (SQL 50) no se muestra
+  const hoyS = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Mexico_City" });
+  const fecha = (y: number, m: number, d: number) => { const ult = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); return new Date(Date.UTC(y, m, Math.min(d, ult))).toISOString().slice(0, 10); };
+  const out: TarjetaCiclo[] = [];
+  for (const t of ts as { id: string; nombre: string; saldo_inicial: number; fecha_saldo_inicial: string | null; dia_corte: number | null; dias_para_pagar: number }[]) {
+    const desde = t.fecha_saldo_inicial ?? "1900-01-01";
+    const [g, p] = await Promise.all([
+      supabase.from("v_movimientos").select("fecha,monto_mxn").eq("cuenta_id", t.id).eq("tipo", "gasto").eq("estado", "real").gt("fecha", desde).lte("fecha", hoyS).range(0, 4999),
+      supabase.from("v_movimientos").select("fecha,monto_mxn").eq("cuenta_destino", t.nombre).eq("tipo", "transferencia").eq("estado", "real").gt("fecha", desde).lte("fecha", hoyS).range(0, 999),
+    ]);
+    const cargos = ((g.data ?? []) as { fecha: string; monto_mxn: number }[]), pagos = ((p.data ?? []) as { fecha: string; monto_mxn: number }[]);
+    const base = -Number(t.saldo_inicial ?? 0);   // deuda al cierre de saldo
+    const dc = t.dia_corte;
+    if (!dc) { const deuda = base + cargos.reduce((a, x) => a + Number(x.monto_mxn), 0) - pagos.reduce((a, x) => a + Number(x.monto_mxn), 0); out.push({ id: t.id, nombre: t.nombre, dia_corte: null, dias_para_pagar: t.dias_para_pagar, ultimo_corte: null, siguiente_corte: null, fecha_pago: null, siguiente_pago: null, cargos_al_corte: 0, pagos: 0, por_pagar: Math.max(0, deuda), ciclo_actual: 0, ciclo_actual_n: 0, deuda_total: deuda }); continue; }
+    const hy = +hoyS.slice(0, 4), hm = +hoyS.slice(5, 7) - 1, hd = +hoyS.slice(8, 10);
+    const ultimo = hd >= dc ? fecha(hy, hm, dc) : fecha(hy, hm - 1, dc);
+    const siguiente = hd >= dc ? fecha(hy, hm + 1, dc) : fecha(hy, hm, dc);
+    const mas = (f: string, n: number) => new Date(Date.parse(f + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+    const alCorte = cargos.filter((x) => x.fecha <= ultimo).reduce((a, x) => a + Number(x.monto_mxn), 0);
+    const despues = cargos.filter((x) => x.fecha > ultimo);
+    const pagado = pagos.reduce((a, x) => a + Number(x.monto_mxn), 0);
+    const porPagar = base + alCorte - pagado;   // negativo = pagaste de más: abona al siguiente ciclo
+    const cicloActual = despues.reduce((a, x) => a + Number(x.monto_mxn), 0);
+    out.push({ id: t.id, nombre: t.nombre, dia_corte: dc, dias_para_pagar: t.dias_para_pagar, ultimo_corte: ultimo, siguiente_corte: siguiente, fecha_pago: mas(ultimo, t.dias_para_pagar), siguiente_pago: mas(siguiente, t.dias_para_pagar),
+      cargos_al_corte: base + alCorte, pagos: pagado, por_pagar: porPagar, ciclo_actual: cicloActual, ciclo_actual_n: despues.length, deuda_total: porPagar + cicloActual });
+  }
+  return out;
 }
