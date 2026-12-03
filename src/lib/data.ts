@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { AjusteFiscal, AkelaData, AnaliticasData, CfdiIngreso, Deuda, FlujoData, MovAkela, Presupuesto, AkelaRealPlan, Asignacion, Catalogo, LibroAkela, PlanAkela, Cfdi, CfdiMensual, CfdiMini, ContabMes, ContabilidadData, Cuenta, DeduccionAnual, Evento, FacturaExt, FacturacionData, GastoSinCfdi, GastosData, IbkrMes, Ingreso, IngresosData, InversionesData, Movimiento, NetWorth, Obligacion, Rubro, TipoCambio , MetaAhorro, Chequeo, TarjetaCiclo, LiquidezReal} from "./types";
+import type { AjusteFiscal, AkelaData, AnaliticasData, CfdiIngreso, Deuda, FlujoData, MovAkela, Presupuesto, AkelaRealPlan, Asignacion, Catalogo, LibroAkela, PlanAkela, Cfdi, CfdiMensual, CfdiMini, ContabMes, ContabilidadData, Cuenta, DeduccionAnual, Evento, FacturaExt, FacturacionData, GastoSinCfdi, GastosData, IbkrMes, Ingreso, IngresosData, InversionesData, Movimiento, NetWorth, Obligacion, Rubro, TipoCambio , MetaAhorro, Chequeo, TarjetaCiclo, LiquidezReal, PresupuestoData, PresupuestoFila} from "./types";
 
 const TIPOS_GASTO = ["gasto", "ahorro", "abono_deuda"];
 
@@ -514,4 +514,45 @@ async function liquidezReal(supabase: SupabaseClient, hoyS: string): Promise<Liq
     out.push({ id: c.id, nombre: c.nombre, cierre: Number(c.saldo_inicial ?? 0), fecha_cierre: c.fecha_saldo_inicial, movs, hoy: Number(c.saldo_inicial ?? 0) + movs.reduce((a, m) => a + m.monto, 0) });
   }
   return out;
+}
+
+/* ---------- Presupuesto de gastos (año siguiente) ---------- */
+/** Histórico = últimos 12 meses cerrados por subrubro y libro (sin Akela: va por su plan); guardado = tabla presupuestos del año. */
+export async function loadPresupuesto(supabase: SupabaseClient, anio: number): Promise<PresupuestoData> {
+  const hoyS = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Mexico_City" });
+  const hasta = new Date(Date.UTC(+hoyS.slice(0, 4), +hoyS.slice(5, 7) - 1, 0)).toISOString().slice(0, 10);   // fin del último mes cerrado
+  const desde = new Date(Date.UTC(+hasta.slice(0, 4), +hasta.slice(5, 7) - 12, 1)).toISOString().slice(0, 10);
+  const [rub, libs, hist, ppto, ak] = await Promise.all([
+    supabase.from("rubros").select("id,codigo,nombre,padre_id,emoji,orden").eq("naturaleza", "gasto").eq("activo", true).order("orden").order("nombre"),
+    supabase.from("libros").select("id,codigo,nombre").eq("activo", true),
+    supabase.from("v_asignaciones").select("fecha,libro,rubro_codigo,monto_mxn").eq("tipo", "gasto").eq("estado", "real").neq("libro", "AKELA").gte("fecha", desde).lte("fecha", hasta).range(0, 19999),
+    supabase.from("presupuestos").select("id,mes,rubro_id,monto,libros(codigo)").gte("mes", `${anio}-01-01`).lte("mes", `${anio}-12-31`).range(0, 4999),
+    supabase.from("v_plan_akela").select("mes,monto").eq("anio", anio).eq("pagador", "CABZ"),
+  ]);
+  const rubros = (rub.data ?? []) as { id: string; codigo: string; nombre: string; padre_id: string | null; emoji: string | null; orden: number }[];
+  const porCodigo = new Map(rubros.map((r) => [r.codigo, r]));
+  const filas = new Map<string, PresupuestoFila>();
+  const fila = (rubro_id: string, libro: string) => {
+    const k = `${rubro_id}|${libro}`; let f = filas.get(k);
+    if (!f) { const r = rubros.find((x) => x.id === rubro_id); const g = r ? rubros.find((x) => x.id === r.padre_id) : undefined;
+      f = { key: k, rubro_id, libro, subrubro: r?.nombre ?? "—", rubro: g?.nombre ?? "Sin rubro", emoji: g?.emoji ?? null, hist: Array(12).fill(0), guardado: null }; filas.set(k, f); }
+    return f;
+  };
+  ((hist.data ?? []) as { fecha: string; libro: string; rubro_codigo: string | null; monto_mxn: number }[]).forEach((h) => {
+    const r = h.rubro_codigo ? porCodigo.get(h.rubro_codigo) : undefined; if (!r || !r.padre_id) return;
+    fila(r.id, h.libro ?? "PERSONAL").hist[+h.fecha.slice(5, 7) - 1] += Number(h.monto_mxn);   // por mes calendario
+  });
+  type P = { mes: string; rubro_id: string; monto: number; libros: { codigo: string } | { codigo: string }[] | null };
+  ((ppto.data ?? []) as unknown as P[]).forEach((p) => {
+    const lib = Array.isArray(p.libros) ? p.libros[0]?.codigo : p.libros?.codigo; if (!lib || lib === "AKELA") return;
+    const f = fila(p.rubro_id, lib); f.guardado ??= Array(12).fill(0); f.guardado[+String(p.mes).slice(5, 7) - 1] += Number(p.monto);
+  });
+  const akela = Array(12).fill(0); ((ak.data ?? []) as { mes: number; monto: number }[]).forEach((a) => { akela[a.mes - 1] += Number(a.monto); });
+  const orden = new Map(rubros.filter((r) => !r.padre_id).map((r, i) => [r.nombre, i]));
+  return {
+    anio, desde, hasta, akela,
+    libros: ((libs.data ?? []) as { id: string; codigo: string; nombre: string }[]).filter((l) => l.codigo !== "AKELA"),
+    filas: [...filas.values()].filter((f) => f.guardado || f.hist.some((v) => v > 0)).sort((a, b) => (orden.get(a.rubro) ?? 99) - (orden.get(b.rubro) ?? 99) || a.rubro.localeCompare(b.rubro, "es") || a.subrubro.localeCompare(b.subrubro, "es")),
+    subrubros: rubros.filter((r) => r.padre_id).map((r) => ({ id: r.id, nombre: r.nombre, rubro: rubros.find((g) => g.id === r.padre_id)?.nombre ?? "" })),
+  };
 }

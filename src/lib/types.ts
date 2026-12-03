@@ -314,3 +314,17 @@ export interface LiquidezReal {
   id: string; nombre: string; cierre: number; fecha_cierre: string | null; hoy: number;
   movs: { id: string; fecha: string; tipo: string; concepto: string; detalle: string; monto: number }[];   // monto + entra / − sale
 }
+
+/* ---------- Presupuesto de gastos ---------- */
+export interface PresupuestoFila {
+  key: string; rubro_id: string; libro: string; subrubro: string; rubro: string; emoji: string | null;
+  hist: number[];               // últimos 12 meses cerrados, por mes calendario (ene..dic)
+  guardado: number[] | null;    // presupuesto guardado del año (null = no hay; se propone desde el histórico)
+}
+export interface PresupuestoData {
+  anio: number; desde: string; hasta: string;
+  filas: PresupuestoFila[];
+  akela: number[];              // plan Akela «pago yo» por mes (se edita en Akela)
+  libros: { id: string; codigo: string; nombre: string }[];
+  subrubros: { id: string; nombre: string; rubro: string }[];
+}

@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 export const TABS = [
   { href: "/ingresos", label: "Ingresos", title: "Lo que entra, y qué queda", ready: true },
   { href: "/gastos", label: "Gastos", title: "Registra, y abajo se acomoda solo", ready: true },
+  { href: "/presupuesto", label: "Presupuesto", title: "Presupuesto de gastos · lo fijado y lo que propone tu histórico", ready: true },
   { href: "/inversiones", label: "Inversiones e impuestos", title: "Inversiones e impuestos, al centavo", ready: true },
   { href: "/facturacion", label: "Facturación", title: "Facturación · CFDI", ready: true },
   { href: "/contabilidad", label: "Contabilidad", title: "Contabilidad · lo que necesita tu contador", ready: true },
