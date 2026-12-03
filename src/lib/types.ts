@@ -133,6 +133,7 @@ export interface IngresosData {
   pptoMes: Record<string, number>;        // presupuesto total por mes (YYYY-MM) del año
   pptoRestanteHoy: number;                // del mes en curso: suma por rubro de max(presupuesto − real, 0)
   flujo: FlujoData;
+  liquidez: LiquidezReal[];            // cheques propias: último cierre + movimientos reales posteriores
 }
 /* datos para el flujo de caja dinámico (meses alrededor de hoy) */
 export interface FlujoData {
@@ -307,4 +308,9 @@ export interface TarjetaCiclo {
   por_pagar: number;         // del estado de cuenta vigente (negativo = pagado de más)
   ciclo_actual: number; ciclo_actual_n: number;   // cargos después del corte → siguiente estado de cuenta
   deuda_total: number;
+}
+
+export interface LiquidezReal {
+  id: string; nombre: string; cierre: number; fecha_cierre: string | null; hoy: number;
+  movs: { id: string; fecha: string; tipo: string; concepto: string; detalle: string; monto: number }[];   // monto + entra / − sale
 }

@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { AjusteFiscal, AkelaData, AnaliticasData, CfdiIngreso, Deuda, FlujoData, MovAkela, Presupuesto, AkelaRealPlan, Asignacion, Catalogo, LibroAkela, PlanAkela, Cfdi, CfdiMensual, CfdiMini, ContabMes, ContabilidadData, Cuenta, DeduccionAnual, Evento, FacturaExt, FacturacionData, GastoSinCfdi, GastosData, IbkrMes, Ingreso, IngresosData, InversionesData, Movimiento, NetWorth, Obligacion, Rubro, TipoCambio , MetaAhorro, Chequeo, TarjetaCiclo} from "./types";
+import type { AjusteFiscal, AkelaData, AnaliticasData, CfdiIngreso, Deuda, FlujoData, MovAkela, Presupuesto, AkelaRealPlan, Asignacion, Catalogo, LibroAkela, PlanAkela, Cfdi, CfdiMensual, CfdiMini, ContabMes, ContabilidadData, Cuenta, DeduccionAnual, Evento, FacturaExt, FacturacionData, GastoSinCfdi, GastosData, IbkrMes, Ingreso, IngresosData, InversionesData, Movimiento, NetWorth, Obligacion, Rubro, TipoCambio , MetaAhorro, Chequeo, TarjetaCiclo, LiquidezReal} from "./types";
 
 const TIPOS_GASTO = ["gasto", "ahorro", "abono_deuda"];
 
@@ -141,6 +141,7 @@ export async function loadIngresos(supabase: SupabaseClient, anio: number): Prom
     salidas: Object.entries(porMes).map(([mes, total]) => ({ mes, total })).sort((a, b) => a.mes.localeCompare(b.mes)),
     rfcPropio: cfg.data?.rfc_propio ?? null, userId: user?.id ?? "",
     cheques: ((chq.data ?? []) as { saldo_mxn: number; moneda: string }[]).filter((c) => c.moneda === "MXN").reduce((a, c) => a + Number(c.saldo_mxn), 0),
+    liquidez: await liquidezReal(supabase, hoyS),
     hoy: hoyS, pptoMes, pptoRestanteHoy, flujo: { ...flujo, ingresos: ingF },
     cfdisLibres: ((libres.data ?? []) as Record<string, unknown>[]).map((c) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, typeof v === "string" && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v]))) as unknown as CfdiIngreso[],
   };
@@ -488,6 +489,29 @@ async function cicloTarjetas(supabase: SupabaseClient): Promise<TarjetaCiclo[]> 
     const cicloActual = despues.reduce((a, x) => a + Number(x.monto_mxn), 0);
     out.push({ id: t.id, nombre: t.nombre, dia_corte: dc, dias_para_pagar: t.dias_para_pagar, ultimo_corte: ultimo, siguiente_corte: siguiente, fecha_pago: mas(ultimo, t.dias_para_pagar), siguiente_pago: mas(siguiente, t.dias_para_pagar),
       cargos_al_corte: base + alCorte, pagos: pagado, por_pagar: porPagar, ciclo_actual: cicloActual, ciclo_actual_n: despues.length, deuda_total: porPagar + cicloActual });
+  }
+  return out;
+}
+
+
+/** Liquidez real: cuentas de cheques propias en MXN (sin cuentas puente de terceros), anclada al último cierre de saldo,
+ *  con todo lo real registrado después (gastos, pagos de tarjeta, ahorro, ingresos). Sin presupuesto. */
+async function liquidezReal(supabase: SupabaseClient, hoyS: string): Promise<LiquidezReal[]> {
+  const { data: cs } = await supabase.from("cuentas").select("id,nombre,moneda,saldo_inicial,fecha_saldo_inicial").eq("tipo", "cheques").eq("activa", true).eq("moneda", "MXN").order("nombre");
+  const propias = ((cs ?? []) as { id: string; nombre: string; moneda: string; saldo_inicial: number; fecha_saldo_inicial: string | null }[]).filter((c) => !/aportaci/i.test(c.nombre));
+  const out: LiquidezReal[] = [];
+  for (const c of propias) {
+    const desde = c.fecha_saldo_inicial ?? "1900-01-01";
+    const [sal, ent] = await Promise.all([
+      supabase.from("v_movimientos").select("id,fecha,tipo,monto_mxn,descripcion,rubro,cuenta_destino").eq("cuenta_id", c.id).eq("estado", "real").gt("fecha", desde).lte("fecha", hoyS).range(0, 1999),
+      supabase.from("v_movimientos").select("id,fecha,tipo,monto_mxn,descripcion,rubro,cuenta").eq("cuenta_destino", c.nombre).eq("estado", "real").gt("fecha", desde).lte("fecha", hoyS).range(0, 1999),
+    ]);
+    type R = { id: string; fecha: string; tipo: string; monto_mxn: number; descripcion: string | null; rubro: string | null; cuenta_destino?: string | null; cuenta?: string | null };
+    const movs = [
+      ...((sal.data ?? []) as R[]).map((m) => ({ id: m.id, fecha: m.fecha, tipo: m.tipo, concepto: m.descripcion || m.rubro || m.tipo, detalle: m.tipo === "transferencia" ? `→ ${m.cuenta_destino ?? ""}` : m.rubro ?? "", monto: m.tipo === "ingreso" ? Number(m.monto_mxn) : -Number(m.monto_mxn) })),
+      ...((ent.data ?? []) as R[]).map((m) => ({ id: m.id + ":in", fecha: m.fecha, tipo: m.tipo, concepto: m.descripcion || m.tipo, detalle: `← ${m.cuenta ?? ""}`, monto: Number(m.monto_mxn) })),
+    ].sort((a, b) => a.fecha.localeCompare(b.fecha) || b.monto - a.monto);
+    out.push({ id: c.id, nombre: c.nombre, cierre: Number(c.saldo_inicial ?? 0), fecha_cierre: c.fecha_saldo_inicial, movs, hoy: Number(c.saldo_inicial ?? 0) + movs.reduce((a, m) => a + m.monto, 0) });
   }
   return out;
 }
