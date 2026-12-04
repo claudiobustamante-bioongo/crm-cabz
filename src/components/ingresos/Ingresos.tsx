@@ -1,6 +1,6 @@
 "use client";
 import { useMemo, useState } from "react";
-import { LiquidezCard } from "./Liquidez";
+import { LiquidezCard, CajaMesCard } from "./Liquidez";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import type { CfdiIngreso, Ingreso, IngresosData, TipoIngreso } from "@/lib/types";
@@ -248,6 +248,7 @@ export function Ingresos({ initial }: { initial: IngresosData }) {
       </div>
 
       <LiquidezCard l={initial.liquidez} hoy={initial.hoy} aviso={aviso} />
+      <CajaMesCard c={initial.cajaMes} saldoHoy={initial.liquidez.find((x) => /^cheques$/i.test(x.nombre))?.hoy ?? initial.liquidez[0]?.hoy ?? 0} aviso={aviso} />
 
       <div className="g2">
         <div className="card">

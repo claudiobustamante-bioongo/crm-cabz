@@ -52,3 +52,57 @@ export function LiquidezCard({ l, hoy, aviso }: { l: LiquidezReal[]; hoy: string
     </div>
   );
 }
+
+/** Caja del mes: saldo de hoy − lo que falta pagar desde Cheques + lo que falta cobrar − el pago de tarjetas al corte.
+ *  Lo que se paga con tarjeta no baja Cheques hoy: se junta en el estado de cuenta y se paga al corte con la siguiente entrada. */
+export function CajaMesCard({ c, saldoHoy, aviso }: { c: import("@/lib/types").CajaMesData; saldoHoy: number; aviso: (m: string) => void }) {
+  const router = useRouter(); const supabase = createClient();
+  const [lineas, setLineas] = useState(c.lineas);
+  const [ver, setVer] = useState<"" | "cheques" | "tarjeta">("");
+  const s = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+  const chq = lineas.filter((l) => l.medio === "cheques"), tdc = lineas.filter((l) => l.medio === "tarjeta");
+  const pendChq = s(chq.map((l) => l.pendiente)) + c.akela.pendiente, pendTdc = s(tdc.map((l) => l.pendiente));
+  const minimo = saldoHoy - pendChq;
+  const entradas = s(c.ingresos.map((i) => i.monto));
+  const conCorte = c.tarjetas.filter((t) => t.dia_corte);
+  const cargosHechos = s(conCorte.map((t) => Math.max(0, t.por_pagar) + t.ciclo_actual)), programados = s(conCorte.map((t) => t.programados));
+  const pagoTdc = cargosHechos + programados + pendTdc;
+  const finMes = minimo + entradas - pagoTdc;
+  const fd = (d: string | null) => (d ? new Date(d + "T12:00:00").toLocaleDateString("es-MX", { day: "numeric", month: "short" }) : "—");
+  const corte = conCorte[0];
+  const cambiar = async (l: (typeof lineas)[number]) => {
+    const nuevo = l.medio === "cheques" ? "tarjeta" : "cheques";
+    setLineas(lineas.map((x) => (x.rubro_id === l.rubro_id ? { ...x, medio: nuevo, fijado: true } : x)));
+    const { error } = await supabase.from("rubros").update({ medio_pago: nuevo }).eq("id", l.rubro_id);
+    if (error) { aviso("No se guardó: " + error.message + (/medio_pago/.test(error.message) ? " (corre 51_medio_pago_rubro.sql)" : "")); setLineas(lineas); return; }
+    router.refresh();
+  };
+  const Lista = ({ ls }: { ls: typeof lineas }) => (
+    <div className="tbl" style={{ margin: "4px 0 8px" }}><table style={{ fontSize: 12.5 }}>
+      <thead><tr><th>Concepto</th><th className="n">Presupuesto</th><th className="n">Ya gastado</th><th className="n">Falta</th><th>Se paga con</th></tr></thead>
+      <tbody>{ls.map((l) => <tr key={l.rubro_id} style={{ opacity: l.pendiente ? 1 : 0.5 }}>
+        <td>{l.nombre} <span className="hint">{l.rubro}</span></td><td className="n">{fmt(l.ppto)}</td><td className="n">{l.real ? fmt(l.real) : "·"}</td><td className="n" style={{ fontWeight: 600 }}>{l.pendiente ? fmt(l.pendiente) : "✓"}</td>
+        <td><button type="button" className="link" onClick={() => cambiar(l)} title={l.fijado ? "fijado por ti" : `deducido del historial (${l.usos} pagos en 6 meses)`}>{l.medio === "cheques" ? "Cheques" : "Tarjeta"} ⇄</button>{!l.fijado && <span className="hint" style={{ fontSize: 10.5 }}> auto</span>}</td></tr>)}</tbody>
+    </table></div>);
+  const fila = (label: React.ReactNode, v: number, opts: { bold?: boolean; signo?: boolean; hint?: React.ReactNode; onClick?: () => void; abierto?: boolean } = {}) => (
+    <tr className={opts.bold ? "tot" : undefined} style={opts.onClick ? { cursor: "pointer" } : undefined} onClick={opts.onClick}>
+      <td>{opts.onClick ? (opts.abierto ? "▾ " : "▸ ") : ""}{label}{opts.hint && <div className="hint" style={{ fontWeight: 400, fontSize: 11 }}>{opts.hint}</div>}</td>
+      <td className={"n " + (v < 0 ? "neg" : opts.signo ? "pos" : "")} style={{ fontWeight: opts.bold ? 700 : 500 }}>{opts.signo && v > 0 ? "+" : ""}{fmt(v)}</td></tr>);
+  return (
+    <div className="card">
+      <div className="ct"><span>Caja del mes · {new Date(c.mes + "-15T12:00:00").toLocaleDateString("es-MX", { month: "long", year: "numeric" })}</span><span className="tag">lo que sale de Cheques ≠ lo que va a tarjeta</span></div>
+      <div className="tbl"><table><tbody>
+        {fila("Saldo en Cheques hoy", saldoHoy, { hint: "Liquidez real (arriba)" })}
+        {fila(<>− Falta pagar desde Cheques</>, -pendChq, { onClick: () => setVer(ver === "cheques" ? "" : "cheques"), abierto: ver === "cheques", hint: `${chq.filter((l) => l.pendiente).length} conceptos${c.akela.pendiente ? ` + Akela ${fmt(c.akela.pendiente)} (plan ${fmt(c.akela.plan)}, hecho ${fmt(c.akela.real)})` : ""}` })}
+        {ver === "cheques" && <tr><td colSpan={2}><Lista ls={chq} /></td></tr>}
+        {fila("= Lo más bajo antes de cobrar", minimo, { bold: true })}
+        {fila("+ Por cobrar este mes", entradas, { signo: true, hint: c.ingresos.length ? c.ingresos.map((i) => `${i.concepto} ${fd(i.fecha)}`).join(" · ") : "nada presupuestado" })}
+        {fila(<>− Pago de tarjeta al corte{corte ? ` (${corte.nombre} ${fd(corte.siguiente_corte)})` : ""}</>, -pagoTdc, { onClick: () => setVer(ver === "tarjeta" ? "" : "tarjeta"), abierto: ver === "tarjeta",
+          hint: <>ya cargado {fmt(cargosHechos)}{programados ? <> · MSI y cargos programados {fmt(programados)}</> : null} · falta gastar con tarjeta {fmt(pendTdc)}</> })}
+        {ver === "tarjeta" && <tr><td colSpan={2}><Lista ls={tdc} /></td></tr>}
+        {fila("= Saldo a fin de mes, ya pagada la tarjeta", finMes, { bold: true })}
+      </tbody></table></div>
+      <p className="hint" style={{ marginBottom: 0 }}>«Falta» = presupuesto del mes − lo ya gastado en ese concepto (con cualquier medio). Lo de tarjeta no sale de Cheques hasta el pago del corte; se asume que pagas el corte al cobrar. El medio de cada concepto sale de tu historial (lo más usado en 6 meses); ⇄ lo cambia y queda fijo.</p>
+    </div>
+  );
+}

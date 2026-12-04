@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { AjusteFiscal, AkelaData, AnaliticasData, CfdiIngreso, Deuda, FlujoData, MovAkela, Presupuesto, AkelaRealPlan, Asignacion, Catalogo, LibroAkela, PlanAkela, Cfdi, CfdiMensual, CfdiMini, ContabMes, ContabilidadData, Cuenta, DeduccionAnual, Evento, FacturaExt, FacturacionData, GastoSinCfdi, GastosData, IbkrMes, Ingreso, IngresosData, InversionesData, Movimiento, NetWorth, Obligacion, Rubro, TipoCambio , MetaAhorro, Chequeo, TarjetaCiclo, LiquidezReal, PresupuestoData, PresupuestoFila} from "./types";
+import type { AjusteFiscal, AkelaData, AnaliticasData, CfdiIngreso, Deuda, FlujoData, MovAkela, Presupuesto, AkelaRealPlan, Asignacion, Catalogo, LibroAkela, PlanAkela, Cfdi, CfdiMensual, CfdiMini, ContabMes, ContabilidadData, Cuenta, DeduccionAnual, Evento, FacturaExt, FacturacionData, GastoSinCfdi, GastosData, IbkrMes, Ingreso, IngresosData, InversionesData, Movimiento, NetWorth, Obligacion, Rubro, TipoCambio , MetaAhorro, Chequeo, TarjetaCiclo, LiquidezReal, PresupuestoData, PresupuestoFila, CajaMesData, CajaMesLinea} from "./types";
 
 const TIPOS_GASTO = ["gasto", "ahorro", "abono_deuda"];
 
@@ -142,6 +142,7 @@ export async function loadIngresos(supabase: SupabaseClient, anio: number): Prom
     rfcPropio: cfg.data?.rfc_propio ?? null, userId: user?.id ?? "",
     cheques: ((chq.data ?? []) as { saldo_mxn: number; moneda: string }[]).filter((c) => c.moneda === "MXN").reduce((a, c) => a + Number(c.saldo_mxn), 0),
     liquidez: await liquidezReal(supabase, hoyS),
+    cajaMes: await cajaDelMes(supabase, hoyS),
     hoy: hoyS, pptoMes, pptoRestanteHoy, flujo: { ...flujo, ingresos: ingF },
     cfdisLibres: ((libres.data ?? []) as Record<string, unknown>[]).map((c) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, typeof v === "string" && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v]))) as unknown as CfdiIngreso[],
   };
@@ -477,7 +478,7 @@ async function cicloTarjetas(supabase: SupabaseClient): Promise<TarjetaCiclo[]> 
     const cargos = ((g.data ?? []) as { fecha: string; monto_mxn: number }[]), pagos = ((p.data ?? []) as { fecha: string; monto_mxn: number }[]);
     const base = -Number(t.saldo_inicial ?? 0);   // deuda al cierre de saldo
     const dc = t.dia_corte;
-    if (!dc) { const deuda = base + cargos.reduce((a, x) => a + Number(x.monto_mxn), 0) - pagos.reduce((a, x) => a + Number(x.monto_mxn), 0); out.push({ id: t.id, nombre: t.nombre, dia_corte: null, dias_para_pagar: t.dias_para_pagar, ultimo_corte: null, siguiente_corte: null, fecha_pago: null, siguiente_pago: null, cargos_al_corte: 0, pagos: 0, por_pagar: Math.max(0, deuda), ciclo_actual: 0, ciclo_actual_n: 0, deuda_total: deuda }); continue; }
+    if (!dc) { const deuda = base + cargos.reduce((a, x) => a + Number(x.monto_mxn), 0) - pagos.reduce((a, x) => a + Number(x.monto_mxn), 0); out.push({ id: t.id, nombre: t.nombre, dia_corte: null, dias_para_pagar: t.dias_para_pagar, ultimo_corte: null, siguiente_corte: null, fecha_pago: null, siguiente_pago: null, cargos_al_corte: 0, pagos: 0, por_pagar: Math.max(0, deuda), ciclo_actual: 0, ciclo_actual_n: 0, programados: 0, deuda_total: deuda }); continue; }
     const hy = +hoyS.slice(0, 4), hm = +hoyS.slice(5, 7) - 1, hd = +hoyS.slice(8, 10);
     const ultimo = hd >= dc ? fecha(hy, hm, dc) : fecha(hy, hm - 1, dc);
     const siguiente = hd >= dc ? fecha(hy, hm + 1, dc) : fecha(hy, hm, dc);
@@ -487,8 +488,10 @@ async function cicloTarjetas(supabase: SupabaseClient): Promise<TarjetaCiclo[]> 
     const pagado = pagos.reduce((a, x) => a + Number(x.monto_mxn), 0);
     const porPagar = base + alCorte - pagado;   // negativo = pagaste de más: abona al siguiente ciclo
     const cicloActual = despues.reduce((a, x) => a + Number(x.monto_mxn), 0);
+    const { data: fut } = await supabase.from("v_movimientos").select("monto_mxn").eq("cuenta_id", t.id).eq("tipo", "gasto").eq("estado", "real").gt("fecha", hoyS).lte("fecha", siguiente);
+    const programados = ((fut ?? []) as { monto_mxn: number }[]).reduce((a, x) => a + Number(x.monto_mxn), 0);   // MSI y cargos con fecha futura antes del corte
     out.push({ id: t.id, nombre: t.nombre, dia_corte: dc, dias_para_pagar: t.dias_para_pagar, ultimo_corte: ultimo, siguiente_corte: siguiente, fecha_pago: mas(ultimo, t.dias_para_pagar), siguiente_pago: mas(siguiente, t.dias_para_pagar),
-      cargos_al_corte: base + alCorte, pagos: pagado, por_pagar: porPagar, ciclo_actual: cicloActual, ciclo_actual_n: despues.length, deuda_total: porPagar + cicloActual });
+      cargos_al_corte: base + alCorte, pagos: pagado, por_pagar: porPagar, ciclo_actual: cicloActual, ciclo_actual_n: despues.length, programados, deuda_total: porPagar + cicloActual });
   }
   return out;
 }
@@ -554,5 +557,46 @@ export async function loadPresupuesto(supabase: SupabaseClient, anio: number): P
     libros: ((libs.data ?? []) as { id: string; codigo: string; nombre: string }[]).filter((l) => l.codigo !== "AKELA"),
     filas: [...filas.values()].filter((f) => f.guardado || f.hist.some((v) => v > 0)).sort((a, b) => (orden.get(a.rubro) ?? 99) - (orden.get(b.rubro) ?? 99) || a.rubro.localeCompare(b.rubro, "es") || a.subrubro.localeCompare(b.subrubro, "es")),
     subrubros: rubros.filter((r) => r.padre_id).map((r) => ({ id: r.id, nombre: r.nombre, rubro: rubros.find((g) => g.id === r.padre_id)?.nombre ?? "" })),
+  };
+}
+
+
+/** Caja del mes: qué falta pagar desde Cheques, qué entra, y qué va a tarjeta (se paga al corte con la siguiente entrada). */
+async function cajaDelMes(supabase: SupabaseClient, hoyS: string): Promise<CajaMesData> {
+  const mes = hoyS.slice(0, 7), ini = `${mes}-01`, fin = new Date(Date.UTC(+mes.slice(0, 4), +mes.slice(5, 7), 0)).toISOString().slice(0, 10);
+  const hace6 = new Date(Date.UTC(+mes.slice(0, 4), +mes.slice(5, 7) - 7, 1)).toISOString().slice(0, 10);
+  const [rub, ctas, ppto, real, hist, ing, ak, akReal] = await Promise.all([
+    supabase.from("rubros").select("*").eq("naturaleza", "gasto"),
+    supabase.from("cuentas").select("nombre,tipo"),
+    supabase.from("presupuestos").select("rubro_id,monto,libros(codigo)").eq("mes", ini),
+    supabase.from("v_asignaciones").select("rubro_codigo,libro,monto_mxn").eq("tipo", "gasto").eq("estado", "real").gte("fecha", ini).lte("fecha", hoyS).range(0, 4999),
+    supabase.from("v_asignaciones").select("rubro_codigo,cuenta").eq("tipo", "gasto").eq("estado", "real").gte("fecha", hace6).lte("fecha", hoyS).range(0, 9999),
+    supabase.from("v_ingresos").select("fecha,monto_mxn,descripcion,tipo").eq("estado", "presupuesto").gte("fecha", hoyS).lte("fecha", fin),
+    supabase.from("v_plan_akela").select("monto").eq("anio", +mes.slice(0, 4)).eq("mes", +mes.slice(5, 7)).eq("pagador", "CABZ"),
+    supabase.from("v_asignaciones").select("monto_mxn").eq("tipo", "gasto").eq("estado", "real").eq("libro", "AKELA").eq("pagador", "CABZ").gte("fecha", ini).lte("fecha", hoyS).range(0, 1999),
+  ]);
+  const rubros = (rub.data ?? []) as { id: string; codigo: string; nombre: string; padre_id: string | null; medio_pago?: string | null }[];
+  const porCod = new Map(rubros.map((r) => [r.codigo, r]));
+  const tipoCta = new Map(((ctas.data ?? []) as { nombre: string; tipo: string }[]).map((c) => [c.nombre, c.tipo]));
+  // medio por historial: lo más usado en 6 meses
+  const cuenta: Record<string, { cheques: number; tarjeta: number }> = {};
+  ((hist.data ?? []) as { rubro_codigo: string | null; cuenta: string | null }[]).forEach((h) => { const r = h.rubro_codigo ? porCod.get(h.rubro_codigo) : undefined; if (!r) return; const t = tipoCta.get(h.cuenta ?? "") === "tarjeta_credito" ? "tarjeta" : "cheques"; (cuenta[r.id] ??= { cheques: 0, tarjeta: 0 })[t]++; });
+  const realPor: Record<string, number> = {};
+  ((real.data ?? []) as { rubro_codigo: string | null; libro: string; monto_mxn: number }[]).forEach((x) => { if (x.libro === "AKELA") return; const r = x.rubro_codigo ? porCod.get(x.rubro_codigo) : undefined; if (r) realPor[r.id] = (realPor[r.id] ?? 0) + Number(x.monto_mxn); });
+  type P = { rubro_id: string; monto: number; libros: { codigo: string } | { codigo: string }[] | null };
+  const pptoPor: Record<string, number> = {};
+  ((ppto.data ?? []) as unknown as P[]).forEach((p) => { const lib = Array.isArray(p.libros) ? p.libros[0]?.codigo : p.libros?.codigo; if (lib === "AKELA") return; pptoPor[p.rubro_id] = (pptoPor[p.rubro_id] ?? 0) + Number(p.monto); });
+  const lineas: CajaMesLinea[] = Object.entries(pptoPor).map(([id, ppto]) => {
+    const r = rubros.find((x) => x.id === id); const g = r ? rubros.find((x) => x.id === r.padre_id) : undefined; const c = cuenta[id];
+    const inferido: "cheques" | "tarjeta" = c ? (c.tarjeta > c.cheques ? "tarjeta" : "cheques") : "tarjeta";
+    const medio = (r?.medio_pago as "cheques" | "tarjeta" | null | undefined) ?? inferido;
+    return { rubro_id: id, nombre: r?.nombre ?? "—", rubro: g?.nombre ?? "", ppto, real: realPor[id] ?? 0, pendiente: Math.max(0, ppto - (realPor[id] ?? 0)), medio, fijado: !!r?.medio_pago, usos: c ? c.cheques + c.tarjeta : 0 };
+  }).filter((l) => l.ppto > 0).sort((a, b) => b.pendiente - a.pendiente);
+  const akPlan = ((ak.data ?? []) as { monto: number }[]).reduce((a, x) => a + Number(x.monto), 0), akHecho = ((akReal.data ?? []) as { monto_mxn: number }[]).reduce((a, x) => a + Number(x.monto_mxn), 0);
+  return {
+    mes, lineas,
+    akela: { plan: akPlan, real: akHecho, pendiente: Math.max(0, akPlan - akHecho) },
+    ingresos: ((ing.data ?? []) as { fecha: string; monto_mxn: number; descripcion: string | null; tipo: string }[]).filter((i) => Number(i.monto_mxn) >= 100 && !["reembolso", "aportacion_akela"].includes(i.tipo)).map((i) => ({ fecha: i.fecha, monto: Number(i.monto_mxn), concepto: i.descripcion ?? i.tipo })),
+    tarjetas: await cicloTarjetas(supabase),
   };
 }

@@ -134,6 +134,7 @@ export interface IngresosData {
   pptoRestanteHoy: number;                // del mes en curso: suma por rubro de max(presupuesto − real, 0)
   flujo: FlujoData;
   liquidez: LiquidezReal[];            // cheques propias: último cierre + movimientos reales posteriores
+  cajaMes: CajaMesData;                // pendiente del mes por medio de pago
 }
 /* datos para el flujo de caja dinámico (meses alrededor de hoy) */
 export interface FlujoData {
@@ -307,6 +308,7 @@ export interface TarjetaCiclo {
   pagos: number;             // pagos registrados desde el cierre de saldo
   por_pagar: number;         // del estado de cuenta vigente (negativo = pagado de más)
   ciclo_actual: number; ciclo_actual_n: number;   // cargos después del corte → siguiente estado de cuenta
+  programados: number;       // cargos con fecha futura antes del siguiente corte (MSI)
   deuda_total: number;
 }
 
@@ -327,4 +329,12 @@ export interface PresupuestoData {
   akela: number[];              // plan Akela «pago yo» por mes (se edita en Akela)
   libros: { id: string; codigo: string; nombre: string }[];
   subrubros: { id: string; nombre: string; rubro: string }[];
+}
+
+export interface CajaMesLinea { rubro_id: string; nombre: string; rubro: string; ppto: number; real: number; pendiente: number; medio: "cheques" | "tarjeta"; fijado: boolean; usos: number }
+export interface CajaMesData {
+  mes: string; lineas: CajaMesLinea[];
+  akela: { plan: number; real: number; pendiente: number };      // plan Akela «pago yo» del mes (depósitos y gastos)
+  ingresos: { fecha: string; monto: number; concepto: string }[];  // presupuestados que faltan este mes
+  tarjetas: TarjetaCiclo[];
 }
