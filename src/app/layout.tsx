@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  appleWebApp: { capable: true, title: "Enso", statusBarStyle: "default" },
   title: "Enso · CRM CABZ",
   description: "CRM personal · gastos, ingresos, inversiones, facturas y Akela",
   robots: { index: false, follow: false },
