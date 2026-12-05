@@ -28,13 +28,14 @@ interface Props {
   busy: boolean;
   onAgregar: (g: NuevoGasto) => Promise<void>;
   onNuevoRubro: (nombre: string, cls: Clasificacion, padre: Rubro | null) => Promise<Rubro | null>;
+  arreglarSub?: (id: string, onDone: (nuevoId?: string) => void) => React.ReactNode;   // renombrar / fusionar / quitar subrubro
 }
 
 /** Libro por defecto según el rubro: Akela → AKELA, Bioongo → BIOONGO, Periplo → PERIPLO, resto PERSONAL. */
 export const libroDe = (grupo: string) =>
   ({ Akela: "AKELA", Bioongo: "BIOONGO", Periplo: "PERIPLO", Cordada: "CORDADA" } as Record<string, string>)[grupo] ?? "PERSONAL";
 
-export function Formulario({ rubros, akelaRubroIds, cuentas, libros, pagadores, eventos, busy, onAgregar, onNuevoRubro }: Props) {
+export function Formulario({ rubros, akelaRubroIds, cuentas, libros, pagadores, eventos, busy, onAgregar, onNuevoRubro, arreglarSub }: Props) {
   const grupos = useMemo(() => rubros.filter((r) => !r.padre_id), [rubros]);
   const medios = useMemo(() => cuentas.filter((c) => c.es_medio_pago), [cuentas]);
 
@@ -52,6 +53,7 @@ export function Formulario({ rubros, akelaRubroIds, cuentas, libros, pagadores, 
   const [repetir, setRepetir] = useState(false);
   const [msi, setMsi] = useState(0);          // 0 = una vez
   const [nuevo, setNuevo] = useState<null | "grupo" | "sub">(null);
+  const [arreglando, setArreglando] = useState(false);
   const [nuevoNombre, setNuevoNombre] = useState("");
   const [nuevoCls, setNuevoCls] = useState<Clasificacion>("G");
   const [msg, setMsg] = useState("");
@@ -140,7 +142,7 @@ export function Formulario({ rubros, akelaRubroIds, cuentas, libros, pagadores, 
           </select>
         </div>
         <div>
-          <label htmlFor="g-sub">Subrubro <span className="h">(Netflix, Vacaciones…)</span></label>
+          <label htmlFor="g-sub">Subrubro <span className="h">(Netflix, Vacaciones…)</span>{arreglarSub && rubro && <button type="button" className="link" style={{ marginLeft: 6, fontSize: 11.5 }} title="Renombrar, fusionar o quitar este subrubro" onClick={() => setArreglando(!arreglando)}>✎ arreglar</button>}</label>
           <select id="g-sub" value={nuevo === "sub" ? "__new" : (rubro?.id ?? "")} onChange={(e) => cambiarSub(e.target.value)}>
             {(libroEf === "AKELA" ? [...subs].sort((a, b) => Number(akSet.has(b.id)) - Number(akSet.has(a.id))) : subs).map((s) => <option key={s.id} value={s.id}>{libroEf === "AKELA" && akSet.has(s.id) ? `★ ${s.nombre}` : s.nombre}</option>)}
             <option value="__new">+ Nuevo subrubro…</option>
@@ -153,6 +155,7 @@ export function Formulario({ rubros, akelaRubroIds, cuentas, libros, pagadores, 
         </div>
       </div>
 
+      {arreglando && arreglarSub && rubro && arreglarSub(rubro.id, (nid) => { setArreglando(false); if (nid) { const r = rubros.find((x) => x.id === nid); if (r?.padre_id) setGrupoId(r.padre_id); setRubroId(nid); } else setRubroId(""); })}
       {nuevo && (
         <div className="g3">
           <div>

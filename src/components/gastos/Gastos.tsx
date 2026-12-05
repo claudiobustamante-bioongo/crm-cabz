@@ -335,7 +335,44 @@ export function Gastos({ initial }: { initial: GastosData }) {
     } finally { setBusy(false); }
   };
 
+  /* ---------- arreglar subrubros: renombrar, fusionar con otro (mueve todo lo que lo usa) o quitar ---------- */
+  const ArreglarSub = ({ id, onDone }: { id: string; onDone: (nuevoId?: string) => void }) => {
+    const r = rubros.find((x) => x.id === id);
+    const [nombre, setNombre] = useState(r?.nombre ?? ""); const [destino, setDestino] = useState("");
+    if (!r) return null;
+    const usos = movs.filter((m) => m.rubro_id === id).length;
+    const renombrar = async () => {
+      const n = nombre.trim(); if (!n || n === r.nombre) return;
+      const { error } = await supabase.from("rubros").update({ nombre: n }).eq("id", id);
+      if (error) return aviso("No se renombró: " + error.message);
+      setRubros((prev) => prev.map((x) => (x.id === id ? { ...x, nombre: n } : x))); aviso(`«${r.nombre}» ahora es «${n}».`); onDone(id); router.refresh();
+    };
+    const fusionar = async () => {
+      const d = rubros.find((x) => x.id === destino); if (!d) return aviso("Elige con cuál fusionar.");
+      if (!confirm(`¿Fusionar «${r.nombre}» en «${d.nombre}»? Todos sus gastos, presupuestos y reglas pasan a «${d.nombre}» y «${r.nombre}» desaparece.`)) return;
+      const { error } = await supabase.rpc("fusionar_rubro", { p_perdedor: id, p_ganador: destino });
+      if (error) return aviso("No se fusionó: " + error.message);
+      setRubros((prev) => prev.filter((x) => x.id !== id)); aviso(`«${r.nombre}» fusionado en «${d.nombre}».`); onDone(destino); router.refresh();
+    };
+    const quitar = async () => {
+      if (usos > 0 && !confirm(`«${r.nombre}» tiene ${usos} movimiento${usos === 1 ? "" : "s"} este año: seguirán con ese nombre pero ya no podrás elegirlo. Si es un duplicado, mejor fusiónalo. ¿Quitarlo de todos modos?`)) return;
+      const { error } = await supabase.from("rubros").update({ activo: false }).eq("id", id);
+      if (error) return aviso("No se quitó: " + error.message);
+      setRubros((prev) => prev.filter((x) => x.id !== id)); aviso(`«${r.nombre}» quitado de la lista.`); onDone(); router.refresh();
+    };
+    const sm = { padding: "3px 6px", fontSize: 12 } as const;
+    return (
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", padding: "8px 10px", background: "var(--bone)", border: "1px solid var(--border-soft)", borderRadius: 8, fontSize: 12.5, margin: "6px 0" }}>
+        <b>Arreglar «{r.nombre}»</b><span className="hint">{usos} uso{usos === 1 ? "" : "s"} este año</span>
+        <span style={{ display: "flex", gap: 4, alignItems: "center" }}>renombrar <input value={nombre} onChange={(e) => setNombre(e.target.value)} style={{ ...sm, width: 150 }} onKeyDown={(e) => e.key === "Enter" && renombrar()} /><button className="btn ghost sm" type="button" onClick={renombrar}>ok</button></span>
+        <span style={{ display: "flex", gap: 4, alignItems: "center" }}>fusionar con <select value={destino} onChange={(e) => setDestino(e.target.value)} style={{ ...sm, width: 190 }}><option value="">—</option>{rubros.filter((g) => !g.padre_id).map((g) => <optgroup key={g.id} label={g.nombre}>{rubros.filter((x) => x.padre_id === g.id && x.id !== id).map((x) => <option key={x.id} value={x.id}>{x.nombre}</option>)}</optgroup>)}</select><button className="btn ghost sm" type="button" disabled={!destino} onClick={fusionar}>fusionar</button></span>
+        <button className="del" type="button" onClick={quitar} title="Quitar de la lista (error de dedo, ya no se usa)">quitar ✕</button>
+        <button className="link" type="button" onClick={() => onDone(id)}>cerrar</button>
+      </div>);
+  };
+
   /* ---------- edición en línea ---------- */
+  const [arreglar, setArreglar] = useState<string | null>(null);
   const [edit, setEdit] = useState<{ id: string; fecha: string; monto: string; cuenta_id: string; rubro_id: string; notas: string; libro: string; pagador: string } | null>(null);
   const empezarEdicion = (m: Movimiento) => { const a = asigDe(m.id); setEdit({ id: m.id, fecha: m.fecha, monto: String(m.monto), cuenta_id: m.cuenta_id ?? "", rubro_id: m.rubro_id ?? "", notas: m.notas ?? "", libro: a.length === 1 ? a[0].libro : "", pagador: a.length === 1 ? a[0].pagador : "" }); };
   const guardarEdicion = async () => {
@@ -405,7 +442,7 @@ export function Gastos({ initial }: { initial: GastosData }) {
     <section>
       <div className="idea"><b>Cómo funciona</b>Eliges <em>rubro</em> y <em>subrubro</em>, dices con qué pagaste y cuánto. Abajo el mes se reordena: cuánto llevas, porcentaje por rubro, y cada movimiento con su etiqueta. {initial.anio}: {reales.length} movimientos reales cargados.</div>
 
-      <Formulario rubros={rubros} akelaRubroIds={initial.akelaRubroIds} cuentas={initial.cuentas} libros={initial.libros} pagadores={initial.pagadores} eventos={initial.eventos} busy={busy} onAgregar={agregar} onNuevoRubro={nuevoRubro} />
+      <Formulario rubros={rubros} akelaRubroIds={initial.akelaRubroIds} cuentas={initial.cuentas} libros={initial.libros} pagadores={initial.pagadores} eventos={initial.eventos} busy={busy} onAgregar={agregar} onNuevoRubro={nuevoRubro} arreglarSub={(id, done) => <ArreglarSub id={id} onDone={done} />} />
       <CajaMes />
       <PagoTarjeta />
       <Deudas />
@@ -522,7 +559,9 @@ export function Gastos({ initial }: { initial: GastosData }) {
                   return (
                     <tr key={m.id} style={{ background: "var(--paper-2, #fbf8f1)" }}>
                       <td colSpan={2}><select value={edit.rubro_id} onChange={(e) => setEdit({ ...edit, rubro_id: e.target.value })} style={{ ...inp, width: 210 }}>
-                        {rubros.filter((r) => !r.padre_id).map((g) => <optgroup key={g.id} label={g.nombre}>{rubros.filter((r) => r.padre_id === g.id).map((r) => <option key={r.id} value={r.id}>{r.nombre}</option>)}</optgroup>)}</select></td>
+                        {rubros.filter((r) => !r.padre_id).map((g) => <optgroup key={g.id} label={g.nombre}>{rubros.filter((r) => r.padre_id === g.id).map((r) => <option key={r.id} value={r.id}>{r.nombre}</option>)}</optgroup>)}</select>
+                        {edit.rubro_id && <button className="link" type="button" title="Renombrar, fusionar o quitar este subrubro" onClick={() => setArreglar(arreglar === edit.rubro_id ? null : edit.rubro_id)} style={{ marginLeft: 4 }}>✎</button>}
+                        {arreglar && arreglar === edit.rubro_id && <ArreglarSub id={arreglar} onDone={(nid) => { setArreglar(null); if (nid) setEdit({ ...edit, rubro_id: nid }); }} />}</td>
                       <td><select value={edit.cuenta_id} onChange={(e) => setEdit({ ...edit, cuenta_id: e.target.value })} style={{ ...inp, width: 130 }}>{initial.cuentas.filter((c) => c.es_medio_pago || c.id === edit.cuenta_id).map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}</select></td>
                       <td><input type="date" value={edit.fecha} onChange={(e) => setEdit({ ...edit, fecha: e.target.value })} style={{ ...inp, width: 130 }} /></td>
                       <td>{as.length <= 1 ? <span style={{ display: "flex", gap: 4 }}>
