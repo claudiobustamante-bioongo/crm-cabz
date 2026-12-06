@@ -211,7 +211,7 @@ export interface GastoSinCfdi { id: string; fecha: string; descripcion: string; 
 
 export interface DeduccionAnual { anio: number; categoria: string; registrado: number; con_comprobante: number; movimientos: number; facturas: number }
 
-export interface FacturaExt { drive_id: string; nombre: string; carpeta: string | null; mes: string | null; link_drive: string | null; procesado_en: string; storage_path: string | null; documento_id?: string | null; movimiento_id?: string | null; notas?: string | null; gasto_fecha?: string | null; gasto_monto?: number | null; gasto_rubro?: string | null; gasto_cuenta?: string | null; gasto_descripcion?: string | null }
+export interface FacturaExt { drive_id: string; nombre: string; carpeta: string | null; mes: string | null; link_drive: string | null; procesado_en: string; storage_path: string | null; documento_id?: string | null; movimiento_id?: string | null; notas?: string | null; gasto_fecha?: string | null; gasto_monto?: number | null; gasto_rubro?: string | null; gasto_cuenta?: string | null; gasto_descripcion?: string | null ; proveedor?: string | null; monto?: number | null; moneda?: string | null; concepto?: string | null; fecha_factura?: string | null }
 
 export interface FacturacionData {
   anio: number;

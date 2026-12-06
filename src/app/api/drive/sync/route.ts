@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
+import { clasificarPdf, type PdfClase } from "@/lib/clasificar-pdf";
 import { createClient as createServerClient } from "@/lib/supabase/server";
 import { createClient as createAdmin, type SupabaseClient } from "@supabase/supabase-js";
 import { walk, download, ensureFolder, moveFile, type DriveFile } from "@/lib/drive";
 import { parseCfdiServer } from "@/lib/cfdi-server";
 
 export const maxDuration = 60;              // plan Hobby de Vercel
-const LOTE = 40;                            // archivos nuevos por corrida; el resto en la siguiente
+const LOTE = 40;
+const MAX_LECTURAS = 6;                     // PDFs leídos con Claude por corrida (≈5 s c/u)                            // archivos nuevos por corrida; el resto en la siguiente
 
 const MESES: Record<string, number> = { enero: 1, febrero: 2, marzo: 3, abril: 4, mayo: 5, junio: 6, julio: 7, agosto: 8, septiembre: 9, setiembre: 9, octubre: 10, noviembre: 11, diciembre: 12 };
 /** Mes a partir de la ruta "02 - Facturas Mex/2026/09-Septiembre" o de la fecha de creación. */
@@ -28,14 +30,15 @@ async function sync(db: SupabaseClient, userId: string, rfc: string | null) {
   const items = await walk(root, "", (n) => /consolidad|backup/i.test(n));
   const { data: done } = await db.from("drive_sync").select("drive_id,nombre,tipo,detalle").eq("user_id", userId);
   // un PDF con cara de factura extranjera que antes se omitió por estar fuera de la carpeta de extranjeras se vuelve a procesar
-  const hechos = new Set((done ?? []).filter((d) => !(d.tipo === "omitido" && /PDF sin XML/.test(d.detalle ?? "") && pareceExtranjera(d.nombre ?? ""))).map((d) => d.drive_id));
+  const hechos = new Set((done ?? []).filter((d) => !(d.tipo === "omitido" && /PDF sin XML/.test(d.detalle ?? ""))).map((d) => d.drive_id));
   const { data: uuids } = await db.from("cfdi").select("uuid").eq("user_id", userId);
   const existentes = new Set((uuids ?? []).map((u) => u.uuid));
   const esXml = (f: DriveFile) => /\.xml$/i.test(f.name) || f.mimeType === "text/xml" || f.mimeType === "application/xml";
   // todos los XML antes que cualquier PDF, para que un PDF nunca se procese antes que su XML (aunque caigan en lotes distintos)
   const pendientesTotal = items.filter((i) => !hechos.has(i.file.id) && !i.file.shortcutDetails).sort((a, b) => Number(esXml(b.file)) - Number(esXml(a.file)));
   const nuevos = pendientesTotal.slice(0, LOTE);
-  const res = { cfdi: 0, pdf: 0, extranjeras: 0, omitidos: 0, errores: 0, duplicados: 0 };
+  const res = { cfdi: 0, pdf: 0, extranjeras: 0, omitidos: 0, errores: 0, duplicados: 0, leidos: 0 };
+  let lecturas = 0;
   const log = (f: DriveFile, path: string, tipo: string, extra: Record<string, unknown> = {}) =>
     db.from("drive_sync").upsert({ drive_id: f.id, user_id: userId, nombre: f.name, mime: f.mimeType, carpeta: path, link_drive: f.webViewLink ?? null, tipo, ...extra });
 
@@ -94,20 +97,46 @@ async function sync(db: SupabaseClient, userId: string, rfc: string | null) {
           await log(file, path, "pdf_cfdi", { cfdi_uuid: uuid, documento_id: dp?.id ?? null, mes: String(c.fecha).slice(0, 7) + "-01" });
         } else await log(file, path, "omitido", { detalle: "el CFDI ya tiene PDF", cfdi_uuid: uuid });
         res.pdf++;
-      } else if (!/extranjer/i.test(path) && !(pareceExtranjera(file.name) && !/mex/i.test(path))) {   // PDF suelto en carpeta de mexicanas: no es extranjera, falta su XML
-        await log(file, path, "omitido", { detalle: "PDF sin XML (carpeta de mexicanas)", mes: mesDe(path, file) });
-        res.omitidos++;
       } else {
-        const mes = mesDe(path, file);
+        // PDF sin XML, en cualquier carpeta: lo lee Claude y lo clasifica (con tope por corrida; lo que no alcance queda para la siguiente)
+        let clase: PdfClase | null = null;
+        if (lecturas < MAX_LECTURAS) { lecturas++; clase = await clasificarPdf(bytes, file.name, path); }
+        else if (!/extranjer/i.test(path) && !pareceExtranjera(file.name)) continue;   // sin presupuesto de lectura y sin pista: esperar
+        const tipo = clase?.tipo ?? (/extranjer/i.test(path) || (pareceExtranjera(file.name) && !/mex/i.test(path)) ? "extranjera" : "cfdi_mx");
+        if (tipo !== "extranjera") {
+          await log(file, path, "omitido", { detalle: tipo === "cfdi_mx" ? "PDF sin XML: es CFDI mexicano, sube su XML" : `no es factura${clase?.concepto ? ` (${clase.concepto})` : ""}`, mes: mesDe(path, file) });
+          res.omitidos++; continue;
+        }
+        const mes = clase?.fecha ? clase.fecha.slice(0, 7) + "-01" : mesDe(path, file);
         const safe = file.name.replace(/[^\w.\-]+/g, "_");
         const sp = `${userId}/extranjeras/${mes.slice(0, 7)}/${file.id}_${safe}`;
         const up = await db.storage.from("documentos").upload(sp, bytes, { contentType: "application/pdf", upsert: true });
         if (up.error) throw up.error;
-        const { data: d } = await db.from("documentos").upsert({ user_id: userId, nombre: file.name, storage_path: sp, mime: "application/pdf", tamano_bytes: bytes.length, categoria: "comprobante", fecha_documento: mes, notas: `Factura extranjera · Drive: ${path}` }, { onConflict: "storage_path" }).select("id").single();
+        const filaDoc = { user_id: userId, nombre: file.name, storage_path: sp, mime: "application/pdf", tamano_bytes: bytes.length, categoria: "comprobante", fecha_documento: mes, notas: `Factura extranjera · Drive: ${path}` };
+        const meta = { proveedor: clase?.proveedor ?? null, monto: clase?.total ?? null, moneda: clase?.moneda ?? null, concepto: clase?.concepto ?? null, fecha_factura: clase?.fecha ?? null };
+        let up2 = await db.from("documentos").upsert({ ...filaDoc, ...meta }, { onConflict: "storage_path" }).select("id").single();
+        if (up2.error && /proveedor|monto|moneda|concepto|fecha_factura/.test(up2.error.message)) up2 = await db.from("documentos").upsert(filaDoc, { onConflict: "storage_path" }).select("id").single();   // sin 52_facturas_ext_datos.sql
+        const d = up2.data as { id: string } | null;
+        if (clase) res.leidos++;
         await log(file, path, "extranjera", { documento_id: d?.id ?? null, mes });
         res.extranjeras++;
       }
     } catch (e) { await log(file, path, "error", { detalle: (e as Error).message.slice(0, 300) }); res.errores++; }
+  }
+
+  // 2b) extranjeras ya cargadas sin datos leídos (fecha real, proveedor, total): se releen con lo que quede de presupuesto
+  if (lecturas < MAX_LECTURAS) {
+    const { data: viejas, error: ev } = await db.from("v_facturas_ext").select("drive_id,nombre,carpeta,documento_id").is("monto", null).not("documento_id", "is", null).limit(MAX_LECTURAS - lecturas);
+    for (const v of ev ? [] : ((viejas ?? []) as { drive_id: string; nombre: string; carpeta: string | null; documento_id: string }[])) {
+      try {
+        lecturas++;
+        const clase = await clasificarPdf(new Uint8Array(await download(v.drive_id)), v.nombre, v.carpeta ?? "");
+        if (!clase) continue;
+        await db.from("documentos").update({ proveedor: clase.proveedor, monto: clase.total ?? 0, moneda: clase.moneda, concepto: clase.concepto, fecha_factura: clase.fecha, ...(clase.fecha ? { fecha_documento: clase.fecha.slice(0, 7) + "-01" } : {}) }).eq("id", v.documento_id);
+        if (clase.fecha) await db.from("drive_sync").update({ mes: clase.fecha.slice(0, 7) + "-01" }).eq("drive_id", v.drive_id);
+        res.leidos++;
+      } catch { /* se reintenta en la siguiente corrida */ }
+    }
   }
 
   // 3) lo demás (hojas, imágenes…) se marca como omitido para no revisarlo cada vez

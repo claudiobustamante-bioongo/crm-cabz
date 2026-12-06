@@ -93,7 +93,7 @@ export function Facturacion({ initial, vista = "resumen", filtro, soloLectura = 
     try {
       const r = await fetch("/api/drive/sync", { method: "POST" }); const j = await r.json();
       if (!r.ok) throw new Error(j.error || r.statusText);
-      aviso(`Drive: ${j.cfdi} CFDI, ${j.pdf} PDF anexos, ${j.extranjeras} extranjeras, ${j.duplicados} repetidas, ${j.errores} errores${j.movidos ? ` · ${j.movidos} ordenados en carpetas` : ""}${j.sin_permiso ? " · para ordenar, comparte la carpeta como Editor" : ""}${j.pendientes ? ` · faltan ${j.pendientes}, vuelve a pulsar` : ""}.`);
+      aviso(`Drive: ${j.cfdi} CFDI, ${j.pdf} PDF anexos, ${j.extranjeras} extranjeras${j.leidos ? ` (${j.leidos} leídas)` : ""}, ${j.duplicados} repetidas, ${j.errores} errores${j.movidos ? ` · ${j.movidos} ordenados en carpetas` : ""}${j.sin_permiso ? " · para ordenar, comparte la carpeta como Editor" : ""}${j.pendientes ? ` · faltan ${j.pendientes}, vuelve a pulsar` : ""}.`);
       setTimeout(() => window.location.reload(), 2500);
     } catch (e) { aviso("Drive: " + (e as Error).message); } finally { setBusy(false); }
   };
@@ -157,6 +157,17 @@ export function Facturacion({ initial, vista = "resumen", filtro, soloLectura = 
       setCreandoExt(null); aviso(`Gasto creado${n > 1 ? ` en ${n} MSI` : ""} y ligado al comprobante.`);
     } catch (e) { aviso("No se creó: " + (e as Error).message); }
     setBusy(false);
+  };
+  /* gasto sugerido para una extranjera leída: fecha ±20 días y monto parecido (MXN ±2 %; USD/EUR por rango de tipo de cambio) */
+  const sugerido = (x: typeof ext[number]) => {
+    if (!x.monto || x.movimiento_id) return null;
+    const f0 = new Date((x.fecha_factura ?? x.mes ?? "") + (x.fecha_factura ? "T12:00:00" : "")).getTime(); if (!f0) return null;
+    const rango: Record<string, [number, number]> = { MXN: [0.98, 1.02], USD: [16, 22], EUR: [17.5, 25], GBP: [21, 29] };
+    const [lo, hi] = rango[x.moneda ?? "MXN"] ?? [0.98, 1.02];
+    const ligados = new Set(ext.map((e) => e.movimiento_id).filter(Boolean));
+    const c = sinCfdi.filter((g) => !ligados.has(g.id) && Math.abs(new Date(g.fecha + "T12:00:00").getTime() - f0) <= 20 * 86400000 && g.monto_mxn / Number(x.monto) >= lo && g.monto_mxn / Number(x.monto) <= hi)
+      .sort((a, b) => Math.abs(new Date(a.fecha + "T12:00:00").getTime() - f0) - Math.abs(new Date(b.fecha + "T12:00:00").getTime() - f0));
+    return c[0] ?? null;
   };
   const ligarExt = async (x: typeof ext[number], movId: string | null) => {
     if (!x.documento_id) return;
@@ -326,16 +337,17 @@ export function Facturacion({ initial, vista = "resumen", filtro, soloLectura = 
             <thead><tr><th>Mes</th><th>Archivo</th><th>Gasto</th><th></th></tr></thead>
             <tbody>{ext.map((x) => (
               <Fragment key={x.drive_id}>
-              <tr><td>{x.mes ? ml(x.mes) : "—"}</td><td style={{ whiteSpace: "normal" }}>{x.nombre}<div className="hint" style={{ fontSize: 11 }}>{x.carpeta}</div></td>
-                <td style={{ whiteSpace: "normal", maxWidth: 260 }}>{x.movimiento_id ? <span><span className="badge" style={{ background: "var(--nec)" }}>ligada</span> {x.gasto_fecha} · <b>{x.gasto_rubro}</b> · {x.gasto_cuenta} · {fmt2(Number(x.gasto_monto ?? 0))}</span> : <span className="hint">sin gasto</span>}
+              <tr><td>{x.fecha_factura ?? (x.mes ? ml(x.mes) : "—")}</td><td style={{ whiteSpace: "normal" }}>{x.proveedor ? <><b>{x.proveedor}</b>{x.monto != null && <> · {fmt2(Number(x.monto))} {x.moneda ?? ""}</>}{x.concepto && <div style={{ fontSize: 12 }}>{x.concepto}</div>}<div className="hint" style={{ fontSize: 11 }}>{x.nombre}{x.carpeta ? ` · ${x.carpeta}` : ""}</div></> : <>{x.nombre}<div className="hint" style={{ fontSize: 11 }}>{x.carpeta}</div></>}</td>
+                <td style={{ whiteSpace: "normal", maxWidth: 300 }}>{x.movimiento_id ? <span><span className="badge" style={{ background: "var(--nec)" }}>ligada</span> {x.gasto_fecha} · <b>{x.gasto_rubro}</b> · {x.gasto_cuenta} · {fmt2(Number(x.gasto_monto ?? 0))}</span>
+                  : (() => { const g = sugerido(x); return g ? <span>¿Es este? {g.fecha} · <b>{g.rubro}</b> · {g.cuenta} · {fmt2(g.monto_mxn)} {!ro && <button className="btn ghost sm" type="button" style={{ marginLeft: 4 }} onClick={() => ligarExt(x, g.id)}>Ligar</button>}</span> : <span className="hint">sin gasto</span>; })()}
                   {ligandoExt === x.drive_id && x.documento_id && (
                     <div style={{ marginTop: 4 }}>
-                      <Buscador items={[...sinCfdi].sort((a, b) => Math.abs(new Date(a.fecha).getTime() - new Date(x.mes ?? a.fecha).getTime()) - Math.abs(new Date(b.fecha).getTime() - new Date(x.mes ?? b.fecha).getTime()))} texto={(g) => `${g.fecha} ${g.grupo} ${g.rubro} ${g.descripcion} ${g.cuenta} ${g.monto_mxn.toFixed(2)} ${Math.round(g.monto_mxn)}`} placeholder="buscar gasto: rubro, cuenta, monto, fecha…"
+                      <Buscador items={[...sinCfdi].sort((a, b) => Math.abs(new Date(a.fecha).getTime() - new Date(x.fecha_factura ?? x.mes ?? a.fecha).getTime()) - Math.abs(new Date(b.fecha).getTime() - new Date(x.fecha_factura ?? x.mes ?? b.fecha).getTime()))} texto={(g) => `${g.fecha} ${g.grupo} ${g.rubro} ${g.descripcion} ${g.cuenta} ${g.monto_mxn.toFixed(2)} ${Math.round(g.monto_mxn)}`} placeholder="buscar gasto: rubro, cuenta, monto, fecha…"
                         render={(g) => <>{g.fecha} · <b>{g.grupo} › {g.rubro}</b> · {g.cuenta} · {fmt2(g.monto_mxn)}</>} onElegir={(g) => ligarExt(x, g.id)} />
                       <button className="link" type="button" onClick={() => setLigandoExt(null)}>cancelar</button>
                     </div>)}</td>
                 <td style={{ whiteSpace: "nowrap" }}>
-                  {!ro && !x.movimiento_id && x.documento_id && <><button className="link" type="button" onClick={() => { setCreandoExt(creandoExt === x.drive_id ? null : x.drive_id); setLigandoExt(null); setFx({ ...fx, fecha: x.mes ? `${String(x.mes).slice(0, 7)}-01` : "", descripcion: x.nombre.replace(/\.pdf$/i, "") }); }}>Crear gasto</button> · <button className="link" type="button" onClick={() => { setLigandoExt(ligandoExt === x.drive_id ? null : x.drive_id); setCreandoExt(null); }}>Ligar a gasto</button> · </>}
+                  {!ro && !x.movimiento_id && x.documento_id && <><button className="link" type="button" onClick={() => { setCreandoExt(creandoExt === x.drive_id ? null : x.drive_id); setLigandoExt(null); setFx({ ...fx, fecha: x.fecha_factura ?? (x.mes ? `${String(x.mes).slice(0, 7)}-01` : ""), monto: x.monto != null ? String(x.monto) : "", moneda: ["MXN", "USD", "EUR"].includes(x.moneda ?? "") ? (x.moneda as string) : fx.moneda, descripcion: [x.proveedor, x.concepto].filter(Boolean).join(" · ") || x.nombre.replace(/\.pdf$/i, "") }); }}>Crear gasto</button> · <button className="link" type="button" onClick={() => { setLigandoExt(ligandoExt === x.drive_id ? null : x.drive_id); setCreandoExt(null); }}>Ligar a gasto</button> · </>}
                   {!ro && x.movimiento_id && <><button className="link" type="button" onClick={() => ligarExt(x, null)}>Desligar</button> · </>}
                   {x.storage_path && <button className="link" type="button" onClick={() => abrir(x.storage_path)}>PDF</button>}{x.link_drive && <> · <a className="link" href={x.link_drive} target="_blank" rel="noreferrer">Drive</a></>}</td></tr>
               {creandoExt === x.drive_id && !ro && (
