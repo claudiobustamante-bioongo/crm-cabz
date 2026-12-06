@@ -26,8 +26,9 @@ async function sync(db: SupabaseClient, userId: string, rfc: string | null) {
   const root = raw.match(/folders\/([-\w]{20,})/)?.[1] ?? raw.match(/[-\w]{20,}/)?.[0];
   if (!root) throw new Error(`DRIVE_FACTURAS_FOLDER_ID inválido (${raw.length} caracteres). Debe ser 1uf4az0pUKUCxHe-WuSg8Vw_VYacZWfyZ.`);
   const items = await walk(root, "", (n) => /consolidad|backup/i.test(n));
-  const { data: done } = await db.from("drive_sync").select("drive_id").eq("user_id", userId);
-  const hechos = new Set((done ?? []).map((d) => d.drive_id));
+  const { data: done } = await db.from("drive_sync").select("drive_id,nombre,tipo,detalle").eq("user_id", userId);
+  // un PDF con cara de factura extranjera que antes se omitió por estar fuera de la carpeta de extranjeras se vuelve a procesar
+  const hechos = new Set((done ?? []).filter((d) => !(d.tipo === "omitido" && /PDF sin XML/.test(d.detalle ?? "") && pareceExtranjera(d.nombre ?? ""))).map((d) => d.drive_id));
   const { data: uuids } = await db.from("cfdi").select("uuid").eq("user_id", userId);
   const existentes = new Set((uuids ?? []).map((u) => u.uuid));
   const esXml = (f: DriveFile) => /\.xml$/i.test(f.name) || f.mimeType === "text/xml" || f.mimeType === "application/xml";
@@ -93,7 +94,7 @@ async function sync(db: SupabaseClient, userId: string, rfc: string | null) {
           await log(file, path, "pdf_cfdi", { cfdi_uuid: uuid, documento_id: dp?.id ?? null, mes: String(c.fecha).slice(0, 7) + "-01" });
         } else await log(file, path, "omitido", { detalle: "el CFDI ya tiene PDF", cfdi_uuid: uuid });
         res.pdf++;
-      } else if (!/extranjer/i.test(path)) {   // PDF suelto en carpeta de mexicanas: no es extranjera, falta su XML
+      } else if (!/extranjer/i.test(path) && !(pareceExtranjera(file.name) && !/mex/i.test(path))) {   // PDF suelto en carpeta de mexicanas: no es extranjera, falta su XML
         await log(file, path, "omitido", { detalle: "PDF sin XML (carpeta de mexicanas)", mes: mesDe(path, file) });
         res.omitidos++;
       } else {
@@ -172,4 +173,9 @@ export async function POST() {
   const { data: cfg } = await supabase.from("app_config").select("rfc_propio").maybeSingle();
   try { return NextResponse.json(await sync(supabase, user.id, cfg?.rfc_propio ?? null)); }
   catch (e) { return NextResponse.json({ error: (e as Error).message }, { status: 500 }); }
+}
+
+/** Nombre típico de factura/recibo extranjero (Stripe, Paddle, Apple, Google…): Invoice-XXXX-0011, Receipt-…, F-128128. */
+function pareceExtranjera(nombre: string) {
+  return /\.pdf$/i.test(nombre) && /(^|[^a-z])(invoice|receipt|rechnung|fattura|factuur|bill)([^a-z]|$)|^f-\d+/i.test(nombre);
 }
